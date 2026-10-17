@@ -8,6 +8,7 @@ mod bison;
 mod blink;
 mod bitcoin_core;
 mod bitcoin_de;
+mod bitcoin_descriptor;
 mod bitonic;
 mod bitstamp;
 mod bittrex;
@@ -1928,6 +1929,13 @@ async fn main() -> Result<()> {
                 return;
             }
 
+            if source_type == "BitcoinDescriptors" {
+                if let Err(error) = bitcoin_descriptor::BitcoinDescriptor::parse_list(source_path) {
+                    app.report_error(&format!("Invalid Bitcoin output descriptor: {error:#}"));
+                    return;
+                }
+            }
+
             if let Some(wallet) = app.portfolio.wallets.get_mut(wallet_index as usize) {
                 wallet.sources.push(WalletSource {
                     source_type,
@@ -2068,8 +2076,9 @@ async fn main() -> Result<()> {
                         }
                     }
                     Err(e) => {
-                        // todo: show error in UI
-                        println!("Error syncing transactions: {}", e);
+                        let message = format!("Error syncing transactions: {e:#}");
+                        println!("{message}");
+                        app_for_future.borrow().report_error(&message);
                     }
                 }
             }).unwrap();
