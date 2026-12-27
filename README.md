@@ -26,6 +26,7 @@ Raccoin can import CSV files exported from the following sources:
 * [Blink](https://www.blink.sv/) (mobile wallet)
 * [CryptoTaxCalculator](https://cryptotaxcalculator.io/) custom [CSV import format](https://help.cryptotaxcalculator.io/en/articles/5777675-advanced-manual-custom-csv-import)
 * [Electrum](https://www.electrum.org/) (desktop wallet)
+* [Finst](https://finst.com/) (exchange)
 * [FTX](https://ftx.com/) (exchange)
 * [Kraken](https://www.kraken.com/) (exchange)
 * [Liquid](https://www.liquid.com/) (exchange)
