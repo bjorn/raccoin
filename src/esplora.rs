@@ -1,11 +1,15 @@
 use anyhow::Result;
 use std::{str::FromStr, collections::{HashMap, HashSet, hash_map::Entry}};
-use bitcoin::{Address, Network, bip32::{Xpub, DerivationPath, ChildNumber}, secp256k1::{Secp256k1, self}, base58, ScriptBuf};
+use bitcoin::{Address, Network, bip32::{Xpub, DerivationPath, ChildNumber}, secp256k1::{Secp256k1, self}, base58, Script, ScriptBuf};
 use chrono::DateTime;
 use esplora_client::{Builder, Tx};
 use esplora_client::r#async::AsyncClient;
 
-use crate::{base::{Transaction, Amount}, LoadFuture, TransactionSource};
+use crate::{
+    base::{Transaction, Amount},
+    bitcoin_descriptor::parse_descriptors,
+    LoadFuture, TransactionSource,
+};
 use linkme::distributed_slice;
 
 pub(crate) fn async_esplora_client() -> Result<AsyncClient, esplora_client::Error> {
@@ -34,6 +38,29 @@ pub(crate) async fn address_transactions(
     }
 
     Ok(process_transactions(address_transactions, pub_keys))
+}
+
+pub(crate) async fn descriptor_transactions(
+    client: &AsyncClient,
+    descriptors: &[String],
+) -> Result<Vec<Transaction>> {
+    let scripts = parse_descriptors(descriptors)?;
+    let mut pub_keys = HashSet::with_capacity(scripts.len());
+    let mut script_transactions: HashMap<ScriptBuf, Result<Vec<Tx>>> = HashMap::new();
+
+    for script in scripts {
+        pub_keys.insert(script.clone());
+
+        match script_transactions.entry(script) {
+            Entry::Occupied(_) => {}
+            Entry::Vacant(e) => {
+                let value = script_txs(client, e.key().as_script()).await;
+                e.insert(value);
+            }
+        };
+    }
+
+    Ok(process_script_transactions(script_transactions, pub_keys))
 }
 
 fn tx_to_transaction(
@@ -101,8 +128,13 @@ async fn address_txs(
     address: &Address,
 ) -> Result<Vec<Tx>> {
     let script_pubkey = address.script_pubkey();
-    let script = script_pubkey.as_script();
+    script_txs(client, script_pubkey.as_script()).await
+}
 
+async fn script_txs(
+    client: &AsyncClient,
+    script: &Script,
+) -> Result<Vec<Tx>> {
     let mut txs = client.scripthash_txs(script, None).await?;
 
     // we may get up to 50 unconfirmed transactions, so filter them
@@ -254,6 +286,13 @@ pub(crate) fn load_bitcoin_xpubs_async(source_path: String) -> LoadFuture {
     })
 }
 
+pub(crate) fn load_bitcoin_descriptors_async(source_path: String) -> LoadFuture {
+    Box::pin(async move {
+        let esplora_client = async_esplora_client()?;
+        descriptor_transactions(&esplora_client, &split_whitespace_owned(&source_path)).await
+    })
+}
+
 #[distributed_slice(crate::TRANSACTION_SOURCES)]
 static BITCOIN_ADDRESSES: TransactionSource = TransactionSource {
     id: "BitcoinAddresses",
@@ -274,12 +313,25 @@ static BITCOIN_XPUBS: TransactionSource = TransactionSource {
     load_async: Some(load_bitcoin_xpubs_async),
 };
 
+#[distributed_slice(crate::TRANSACTION_SOURCES)]
+static BITCOIN_DESCRIPTORS: TransactionSource = TransactionSource {
+    id: "BitcoinDescriptors",
+    label: "Bitcoin Descriptor(s)",
+    csv: &[],
+    detect: None,
+    load_sync: None,
+    load_async: Some(load_bitcoin_descriptors_async),
+};
+
 // Converts the transactions, using a set of tx_hash to skip duplicates
-fn process_transactions(address_transactions: HashMap<Address, Result<Vec<Tx>>>, pub_keys: HashSet<ScriptBuf>) -> Vec<Transaction> {
+fn process_transactions<K>(
+    keyed_transactions: HashMap<K, Result<Vec<Tx>>>,
+    pub_keys: HashSet<ScriptBuf>,
+) -> Vec<Transaction> {
     let mut processed_txs = HashSet::new();
     let mut transactions = Vec::new();
 
-    address_transactions.values().for_each(|txs| {
+    keyed_transactions.values().for_each(|txs| {
         if let Ok(txs) = txs {
             // iterate in reverse order to make the transactions somewhat chronological (at least per address...)
             txs.iter().rev().for_each(|tx| {
@@ -293,4 +345,142 @@ fn process_transactions(address_transactions: HashMap<Address, Result<Vec<Tx>>>,
 
     println!("processed {} unique transactions", processed_txs.len());
     transactions
+}
+
+fn process_script_transactions(
+    script_transactions: HashMap<ScriptBuf, Result<Vec<Tx>>>,
+    pub_keys: HashSet<ScriptBuf>,
+) -> Vec<Transaction> {
+    process_transactions(script_transactions, pub_keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::Operation;
+
+    fn sample_tx(txid: &str, vin_script_value: Option<(&str, u64)>, vouts: &[(&str, u64)], fee: u64, block_time: u64) -> Tx {
+        let vin_json = match vin_script_value {
+            Some((script_hex, value)) => serde_json::json!([{
+                "txid": "0000000000000000000000000000000000000000000000000000000000000001",
+                "vout": 0,
+                "prevout": {
+                    "scriptpubkey": script_hex,
+                    "value": value
+                },
+                "scriptsig": "",
+                "witness": [],
+                "is_coinbase": false,
+                "sequence": 4294967295u32
+            }]),
+            None => serde_json::json!([]),
+        };
+        let vout_json: Vec<serde_json::Value> = vouts
+            .iter()
+            .map(|(script_hex, value)| {
+                serde_json::json!({
+                    "scriptpubkey": script_hex,
+                    "value": value
+                })
+            })
+            .collect();
+
+        let tx_json = serde_json::json!({
+            "txid": txid,
+            "version": 2,
+            "locktime": 0,
+            "vin": vin_json,
+            "vout": vout_json,
+            "size": 192,
+            "weight": 500,
+            "fee": fee,
+            "status": {
+                "confirmed": true,
+                "block_height": 850000,
+                "block_hash": "00000000000000000002a7c4c1e48d76c5a37902165a270156b7a8d72728a054",
+                "block_time": block_time
+            }
+        });
+        serde_json::from_value(tx_json).expect("valid esplora Tx fixture")
+    }
+
+    #[test]
+    fn raw_nonstandard_script_receive_and_spend() {
+        // Non-standard bare P2PK output script (has no conventional Bitcoin address)
+        let p2pk_hex = "210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac";
+        let external_hex = "0014751e76e8199196d454941c45d1b3a323f1433bd6";
+
+        let scripts = parse_descriptors(&[format!("raw({})", p2pk_hex)]).unwrap();
+        let pub_keys: HashSet<ScriptBuf> = scripts.iter().cloned().collect();
+
+        let rx_tx = sample_tx(
+            "1111111111111111111111111111111111111111111111111111111111111111",
+            Some((external_hex, 200_000)),
+            &[(p2pk_hex, 150_000), (external_hex, 49_000)],
+            1_000,
+            1_720_000_000,
+        );
+        let spend_tx = sample_tx(
+            "2222222222222222222222222222222222222222222222222222222222222222",
+            Some((p2pk_hex, 150_000)),
+            &[(external_hex, 148_500)],
+            1_500,
+            1_720_003_600,
+        );
+
+        let mut map = HashMap::new();
+        map.insert(scripts[0].clone(), Ok(vec![spend_tx, rx_tx]));
+
+        let txs = process_script_transactions(map, pub_keys);
+        assert_eq!(txs.len(), 2);
+
+        match &txs[0].operation {
+            Operation::Receive(amount) => assert_eq!(*amount, Amount::from_satoshis(150_000)),
+            other => panic!("expected Receive, got {:?}", other),
+        }
+        assert_eq!(txs[0].blockchain.as_deref(), Some("BTC"));
+
+        match &txs[1].operation {
+            Operation::Send(amount) => assert_eq!(*amount, Amount::from_satoshis(148_500)),
+            other => panic!("expected Send, got {:?}", other),
+        }
+        assert_eq!(txs[1].fee, Some(Amount::from_satoshis(1_500)));
+    }
+
+    #[test]
+    fn raw_scripts_deduplicate_shared_tx_and_self_transfer() {
+        let script_a_hex = "deadbeef";
+        let script_b_hex = "6a0474657374";
+
+        // Repeat import of script_a (uppercase + checksummed) should deduplicate scripts
+        let scripts = parse_descriptors(&[
+            "raw(deadbeef)#89f8spxm".to_owned(),
+            "raw(DEADBEEF)".to_owned(),
+            format!("raw({})", script_b_hex),
+        ])
+        .unwrap();
+        assert_eq!(scripts.len(), 2);
+
+        let pub_keys: HashSet<ScriptBuf> = scripts.iter().cloned().collect();
+
+        // Single transaction moving funds from script_a to script_b (matches both tracked scripts)
+        let self_tx = sample_tx(
+            "3333333333333333333333333333333333333333333333333333333333333333",
+            Some((script_a_hex, 50_000)),
+            &[(script_b_hex, 49_200)],
+            800,
+            1_720_010_000,
+        );
+
+        let mut map = HashMap::new();
+        map.insert(scripts[0].clone(), Ok(vec![self_tx.clone()]));
+        map.insert(scripts[1].clone(), Ok(vec![self_tx]));
+
+        let txs = process_script_transactions(map, pub_keys);
+        assert_eq!(txs.len(), 1, "shared transaction must only be counted once");
+        match &txs[0].operation {
+            Operation::Fee(amount) => assert_eq!(*amount, Amount::from_satoshis(800)),
+            other => panic!("expected Fee for self-transfer, got {:?}", other),
+        }
+    }
 }
