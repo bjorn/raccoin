@@ -8,6 +8,7 @@ mod bison;
 mod blink;
 mod bitcoin_core;
 mod bitcoin_de;
+mod bitcoin_descriptor;
 mod bitonic;
 mod bitstamp;
 mod bittrex;
