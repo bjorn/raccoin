@@ -260,7 +260,7 @@ static BITVAVO_CSV: TransactionSource = TransactionSource {
     label: "Bitvavo (CSV)",
     csv: &[CsvSpec {
         headers: &BITVAVO_HEADERS,
-        delimiters: &[b','],
+        delimiters: b",",
         skip_lines: 0,
         trim: csv::Trim::All,
     }],

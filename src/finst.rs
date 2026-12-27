@@ -73,7 +73,7 @@ fn parse_finst_timestamp(raw: &str) -> Result<NaiveDateTime> {
 }
 
 impl FinstRecord {
-    fn from_pair(&self) -> Result<Amount> {
+    fn source_amount(&self) -> Result<Amount> {
         let asset = self
             .from_asset
             .as_deref()
@@ -84,7 +84,7 @@ impl FinstRecord {
         Ok(Amount::new(amount.abs(), asset.to_uppercase()))
     }
 
-    fn to_pair(&self) -> Result<Amount> {
+    fn dest_amount(&self) -> Result<Amount> {
         let asset = self
             .to_asset
             .as_deref()
@@ -106,12 +106,12 @@ impl FinstRecord {
 
         let mut tx = match action_upper.as_str() {
             "BUY" | "SELL" | "SWAP" | "CONVERT" => {
-                let outgoing = self.from_pair()?;
-                let incoming = self.to_pair()?;
+                let outgoing = self.source_amount()?;
+                let incoming = self.dest_amount()?;
                 Transaction::trade(timestamp, incoming, outgoing)
             }
             "DEPOSIT" | "CRYPTO_DEPOSIT" | "FIAT_DEPOSIT" => {
-                let incoming = self.to_pair().or_else(|_| self.from_pair())?;
+                let incoming = self.dest_amount().or_else(|_| self.source_amount())?;
                 if incoming.is_fiat() {
                     Transaction::fiat_deposit(timestamp, incoming)
                 } else {
@@ -123,7 +123,7 @@ impl FinstRecord {
                 // For Finst crypto withdrawals, From Amount == To Amount + Fee Amount,
                 // so To Amount is the net withdrawn amount sent to the destination wallet
                 // and Fee Amount is recorded separately on tx.fee.
-                let net_amount = self.to_pair().or_else(|_| self.from_pair())?;
+                let net_amount = self.dest_amount().or_else(|_| self.source_amount())?;
                 if net_amount.is_fiat() {
                     Transaction::fiat_withdrawal(timestamp, net_amount)
                 } else {
@@ -131,15 +131,15 @@ impl FinstRecord {
                 }
             }
             "REWARD_PAYOUT" | "STAKING" | "STAKING_REWARD" => {
-                let reward = self.to_pair().or_else(|_| self.from_pair())?;
+                let reward = self.dest_amount().or_else(|_| self.source_amount())?;
                 Transaction::new(timestamp, Operation::Staking(reward))
             }
             "AIRDROP" => {
-                let reward = self.to_pair().or_else(|_| self.from_pair())?;
+                let reward = self.dest_amount().or_else(|_| self.source_amount())?;
                 Transaction::new(timestamp, Operation::Airdrop(reward))
             }
             "BONUS" | "REFERRAL" | "CASHBACK" => {
-                let reward = self.to_pair().or_else(|_| self.from_pair())?;
+                let reward = self.dest_amount().or_else(|_| self.source_amount())?;
                 Transaction::new(timestamp, Operation::Income(reward))
             }
             other => {
@@ -202,7 +202,7 @@ static FINST_CSV: TransactionSource = TransactionSource {
     label: "Finst (CSV)",
     csv: &[CsvSpec {
         headers: &FINST_HEADERS,
-        delimiters: &[b','],
+        delimiters: b",",
         skip_lines: 0,
         trim: csv::Trim::All,
     }],
