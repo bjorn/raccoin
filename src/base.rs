@@ -210,6 +210,21 @@ pub (crate) fn deserialize_amount<'de, D: Deserializer<'de>>(d: D) -> std::resul
     }
 }
 
+/// Ownership in transaction order: inputs, then nonzero outputs.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub(crate) struct BitcoinShare {
+    pub watched: Vec<bool>,
+    pub fee_sats: u64,
+}
+
+impl BitcoinShare {
+    pub(crate) fn complements(&self, other: &Self) -> bool {
+        self.fee_sats == other.fee_sats && !self.watched.is_empty()
+            && self.watched.len() == other.watched.len()
+            && self.watched.iter().zip(&other.watched).all(|(a, b)| a != b)
+    }
+}
+
 /// Unified transaction type for all exchanges and wallets
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(tag = "type")]
@@ -307,6 +322,8 @@ pub(crate) struct Transaction {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fee: Option<Amount>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub bitcoin_share: Option<BitcoinShare>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fee_value: Option<Amount>,
     #[serde(skip)]
     pub gain: Option<Result<Decimal, GainError>>,
@@ -335,6 +352,7 @@ impl Transaction {
             tx_hash: None,
             blockchain: None,
             fee: None,
+            bitcoin_share: None,
             fee_value: None,
             gain: None,
             wallet_index: 0,

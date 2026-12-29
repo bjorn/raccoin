@@ -49,7 +49,7 @@ use linkme::distributed_slice;
 use std::{
     cell::RefCell,
     cmp::{Eq, Ordering},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     default::Default,
     env,
     ffi::{OsStr, OsString},
@@ -112,6 +112,13 @@ impl TransactionSource {
 
     pub(crate) fn can_sync(&self) -> bool {
         self.load_async.is_some()
+    }
+
+    fn validate_address(&self, address: &str) -> Result<()> {
+        if self.id == "BitcoinRawTr" {
+            esplora::rawtr_keys(address)?;
+        }
+        Ok(())
     }
 }
 
@@ -176,6 +183,17 @@ struct WalletSource {
     /// Transactions from this source. Only used for on-demand synchronized sources.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     transactions: Vec<Transaction>,
+    /// Only the latest sync for this source may replace the cached transactions.
+    #[serde(skip)]
+    pending_sync: Option<Rc<()>>,
+}
+
+impl WalletSource {
+    fn begin_sync(&mut self) -> Rc<()> {
+        let token = Rc::new(());
+        self.pending_sync = Some(token.clone());
+        token
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -218,6 +236,9 @@ struct AppState {
 
 #[derive(Serialize, Deserialize, Default)]
 struct Portfolio {
+    // Autosave only to the active file, even if a different startup file was remembered.
+    #[serde(skip)]
+    file_path: Option<PathBuf>,
     #[serde(default)]
     wallets: Vec<Wallet>,
     #[serde(default)]
@@ -226,6 +247,47 @@ struct Portfolio {
     merge_consecutive_trades: bool,
     #[serde(default)]
     cost_basis_tracking: CostBasisTracking,
+}
+
+impl Portfolio {
+    fn from_json(json: &str, directory: &Path) -> Result<Self> {
+        let mut portfolio: Self = serde_json::from_str(json)?;
+        for source in portfolio.wallets.iter_mut().flat_map(|wallet| &mut wallet.sources) {
+            match transaction_source_by_id(&source.source_type) {
+                Some(def) if def.load_sync.is_none() => def.validate_address(&source.path)?,
+                _ => source.full_path = directory.join(&source.path),
+            }
+        }
+        Ok(portfolio)
+    }
+
+    fn finish_sync(&mut self, token: &Rc<()>, result: Result<Vec<Transaction>>) -> Result<bool> {
+        // Indices can change while the network requests are in flight.
+        let mut sources = self.wallets.iter_mut().flat_map(|wallet| &mut wallet.sources);
+        let Some(source) = sources.find(|s| s.pending_sync.as_ref().is_some_and(|id| Rc::ptr_eq(id, token))) else {
+            return Ok(false);
+        };
+        source.pending_sync = None;
+        let transactions = result?;
+        if matches!(source.source_type.as_str(), "BitcoinRawTr" | "BitcoinXpubs") && !source.transactions.is_empty() {
+            // A shorter scan can still find the payment by its input while missing its change.
+            let balance_change = |tx: &Transaction| {
+                let (incoming, outgoing) = tx.incoming_outgoing();
+                let quantity = |amount: Option<&Amount>| amount.map_or(Decimal::ZERO, |a| a.quantity);
+                quantity(incoming).checked_sub(quantity(outgoing))?.checked_sub(quantity(tx.fee.as_ref()))
+            };
+            let found: HashMap<_, _> = transactions.iter()
+                .filter_map(|tx| Some((tx.tx_hash.as_ref()?, balance_change(tx)?)))
+                .collect();
+            for tx in &source.transactions {
+                let change = tx.tx_hash.as_ref().and_then(|id| found.get(id))
+                    .context("Rescan missed previously confirmed Bitcoin transactions.")?;
+                anyhow::ensure!(Some(*change) == balance_change(tx), "Rescan changed a confirmed Bitcoin amount.");
+            }
+        }
+        source.transactions = transactions;
+        Ok(true)
+    }
 }
 
 #[derive(Default, Clone)]
@@ -384,19 +446,9 @@ impl App {
     }
 
     fn load_portfolio(&mut self, file_path: &Path) -> Result<()> {
-        // todo: report portfolio loading error in UI
-        let mut portfolio: Portfolio = serde_json::from_str(&std::fs::read_to_string(file_path)?)?;
         let portfolio_path = file_path.parent().unwrap_or(Path::new(""));
-        portfolio.wallets.iter_mut().for_each(|w| w.sources.iter_mut().for_each(|source| {
-            let source_definition = transaction_source_by_id(&source.source_type);
-            let is_virtual = source_definition.map(|definition| definition.load_sync.is_none()).unwrap_or(false);
-            if !is_virtual {
-                source.full_path = portfolio_path.join(&source.path);
-            }
-        }));
-
-        self.state.portfolio_file = Some(file_path.into());
-        self.portfolio = portfolio;
+        self.portfolio = Portfolio::from_json(&std::fs::read_to_string(file_path)?, portfolio_path)?;
+        self.portfolio.file_path = Some(file_path.into());
 
         self.refresh_transactions();
         Ok(())
@@ -409,7 +461,7 @@ impl App {
             Ok(())
         }
 
-        if let Some(path) = portfolio_file.as_ref().or(self.state.portfolio_file.as_ref()) {
+        if let Some(path) = portfolio_file.as_ref().or(self.portfolio.file_path.as_ref()) {
             let portfolio_path = path.parent().unwrap_or(Path::new(""));
             self.portfolio.wallets.iter_mut().for_each(|w| w.sources.iter_mut().for_each(|source| {
                 let source_definition = transaction_source_by_id(&source.source_type);
@@ -425,11 +477,12 @@ impl App {
                 Ok(_) => {
                     println!("Saved portfolio to {}", path.display());
                     if portfolio_file.is_some() {
-                        self.state.portfolio_file = portfolio_file;
+                        self.portfolio.file_path = portfolio_file;
                     }
                 }
                 Err(_) => {
                     println!("Error saving portfolio to {}", path.display());
+                    self.report_error("Could not save portfolio. Check file permissions and free space.");
                 }
             }
         }
@@ -488,7 +541,10 @@ impl App {
         ui_set_portfolio(self);
     }
 
-    fn save_state(&self) -> Result<()> {
+    fn save_state(&mut self) -> Result<()> {
+        if self.portfolio.file_path.is_some() {
+            self.state.portfolio_file.clone_from(&self.portfolio.file_path);
+        }
         let state_file = self.project_dirs.as_ref().map(|dirs| {
             dirs.config_local_dir().join("state.json")
         }).context("Missing project directories")?;
@@ -601,8 +657,33 @@ pub(crate) fn export_all_to(app: &App, output_path: &Path) -> Result<()> {
     Ok(())
 }
 
+// A consolidation can debit both sources, or leave one unchanged. Check before dropping zero deltas.
+fn shared_bitcoin_fees(wallets: &[Wallet]) -> HashSet<String> {
+    let mut parts = HashMap::<_, Vec<_>>::new();
+    for tx in wallets.iter().filter(|w| w.enabled).flat_map(|w| &w.sources)
+        .filter(|s| s.enabled && transaction_source_by_id(&s.source_type).is_some_and(TransactionSource::can_sync))
+        .flat_map(|s| &s.transactions)
+    {
+        let (Some(id), Some(share), None) = (&tx.tx_hash, &tx.bitcoin_share, &tx.fee) else { continue };
+        let amount = match &tx.operation {
+            Operation::Send(a) => a,
+            Operation::Receive(a) if a.is_zero() => a,
+            _ => continue,
+        };
+        if amount.currency == "BTC" && tx.blockchain.as_deref() == Some("BTC") {
+            parts.entry(id).or_default().push((share, amount.quantity));
+        }
+    }
+    parts.into_iter().filter_map(|(id, parts)| {
+        let [(a, x), (b, y)] = parts.as_slice() else { return None };
+        (a.complements(b) && x.checked_add(*y) == Some(Amount::from_satoshis(a.fee_sats).quantity))
+            .then(|| id.clone())
+    }).collect()
+}
+
 fn load_transactions(portfolio: &mut Portfolio) -> Result<Vec<Transaction>> {
     let (wallets, ignored_currencies) = (&mut portfolio.wallets, &portfolio.ignored_currencies);
+    let shared_fees = shared_bitcoin_fees(wallets);
     let mut transactions = Vec::new();
 
     for (wallet_index, wallet) in wallets.iter_mut().enumerate() {
@@ -647,6 +728,16 @@ fn load_transactions(portfolio: &mut Portfolio) -> Result<Vec<Transaction>> {
 
                     // remove transactions with ignored currencies
                     source_transactions.retain_mut(|tx| {
+                        if source_definition.can_sync() && tx.blockchain.as_deref() == Some("BTC") && tx.fee.is_none() {
+                            match &tx.operation {
+                                Operation::Receive(a) if a.currency == "BTC" && a.is_zero() => return false,
+                                Operation::Send(a) if tx.bitcoin_share.is_some()
+                                    && tx.tx_hash.as_ref().is_some_and(|id| shared_fees.contains(id)) => {
+                                    tx.operation = Operation::Fee(a.clone());
+                                }
+                                _ => {}
+                            }
+                        }
                         let retain_tx = match tx.incoming_outgoing() {
                             (None, None) => true,
                             (None, Some(amount)) | (Some(amount), None) => {
@@ -809,12 +900,23 @@ fn match_send_receive(transactions: &mut Vec<Transaction>) {
                                 }
                             }
 
-                            // check whether the price roughly matches (sent amount can't be lower than received amount, but can be 5% higher)
-                            if receive_amount.quantity > send_amount.quantity || receive_amount.quantity < send_amount.quantity * dec!(0.95) {
+                            if receive_amount.quantity > send_amount.quantity {
                                 continue;
                             }
 
-                            let difference = (send_amount.quantity - receive_amount.quantity).abs();
+                            let difference = send_amount.quantity - receive_amount.quantity;
+                            if !difference.is_zero() {
+                                // Only assign a shared payment's fee when the two sources account for it all.
+                                let can_infer_fee = match (&candidate_tx.bitcoin_share, &tx.bitcoin_share) {
+                                    (None, None) => receive_amount.quantity >= send_amount.quantity * dec!(0.95),
+                                    (Some(a), Some(b)) => candidate_tx.tx_hash.is_some() && tx.tx_hash.is_some()
+                                        && a.complements(b) && Amount::from_satoshis(a.fee_sats).quantity == difference,
+                                    _ => false,
+                                };
+                                if !can_infer_fee {
+                                    continue;
+                                }
+                            }
                             match best_match {
                                 None => best_match = Some((i, difference)),
                                 Some((_, best_difference)) => {
@@ -1656,7 +1758,7 @@ fn ui_set_portfolio(app: &App) {
         }
 
         facade.set_portfolio(UiPortfolio {
-            file_name: app.state.portfolio_file.as_deref().map(Path::to_string_lossy).unwrap_or_default().to_string().into(),
+            file_name: app.portfolio.file_path.as_deref().map(Path::to_string_lossy).unwrap_or_default().to_string().into(),
             balance: rounded_to_cent(balance).try_into().unwrap(),
             cost_base: rounded_to_cent(cost_base).try_into().unwrap(),
             unrealized_gains: rounded_to_cent(balance - cost_base).try_into().unwrap(),
@@ -1682,16 +1784,21 @@ async fn main() -> Result<()> {
         }
     }
 
+    let ui = initialize_ui(&mut app)?;
+
     // Load portfolio from command-line or from previous application state
     if let Some(portfolio_file) = cli_arg.map(OsString::into).or_else(|| app.state.portfolio_file.to_owned()) {
         if let Err(e) = app.load_portfolio(&portfolio_file) {
             println!("Error loading portfolio from {}: {}", portfolio_file.display(), e);
-            return Ok(());
+            if app.state.portfolio_file.as_ref() == Some(&portfolio_file) {
+                app.state.portfolio_file = None;
+            }
+            app.report_error("Could not load portfolio. Check the file and source addresses.");
+        } else {
+            println!("Restored portfolio {}", portfolio_file.display());
         }
-        println!("Restored portfolio {}", portfolio_file.display());
     }
 
-    let ui = initialize_ui(&mut app)?;
     app.refresh_ui();
 
     let app = Rc::new(RefCell::new(app));
@@ -1801,6 +1908,7 @@ async fn main() -> Result<()> {
                     let mut app = app.borrow_mut();
                     if let Err(e) = app.load_portfolio(&path) {
                         println!("Error loading portfolio from {}: {}", path.display(), e);
+                        app.report_error("Could not load portfolio. Check the file and source addresses.");
                     } else {
                         app.refresh_ui();
                     }
@@ -1894,6 +2002,7 @@ async fn main() -> Result<()> {
                             full_path: file_name,
                             transaction_count: 0,
                             transactions: Vec::new(),
+                            pending_sync: None,
                         });
                         app.state.last_source_directory = Some(source_directory);
 
@@ -1918,14 +2027,16 @@ async fn main() -> Result<()> {
             let source_name = source_name.trim();
 
             if source_path.is_empty() {
-                app.report_error("Source address cannot be empty.");
-                return;
+                return "Source address cannot be empty.".into();
             }
 
-            let source_definition = transaction_source_by_id(&source_type);
-            if source_definition.is_none() {
-                app.report_error("Unknown source type.");
-                return;
+            let Some(source_definition) = transaction_source_by_id(&source_type) else {
+                return "Unknown source type.".into();
+            };
+
+            // Reject invalid descriptors before autosave.
+            if let Err(e) = source_definition.validate_address(source_path) {
+                return e.to_string().into();
             }
 
             if let Some(wallet) = app.portfolio.wallets.get_mut(wallet_index as usize) {
@@ -1937,11 +2048,15 @@ async fn main() -> Result<()> {
                     full_path: PathBuf::new(),
                     transaction_count: 0,
                     transactions: Vec::new(),
+                    pending_sync: None,
                 });
 
                 app.refresh_transactions();
                 app.refresh_ui();
                 app.save_portfolio(None);
+                SharedString::default()
+            } else {
+                "The wallet no longer exists.".into()
             }
         }
     });
@@ -2025,17 +2140,13 @@ async fn main() -> Result<()> {
 
         move |wallet_index, source_index| {
             let app_for_future = app.clone();
-            let (source_type, source_path) = {
-                let app_borrow = app.borrow();
-                let source = app_borrow.portfolio.wallets.get(wallet_index as usize)
-                    .and_then(|wallet| wallet.sources.get(source_index as usize));
-
-                if source.is_none() {
-                    return
-                }
-                let source = source.unwrap();
-
-                (source.source_type.clone(), source.path.clone())
+            let (source_type, source_path, token) = {
+                let mut app = app.borrow_mut();
+                let Some(source) = app.portfolio.wallets.get_mut(wallet_index as usize)
+                    .and_then(|wallet| wallet.sources.get_mut(source_index as usize)) else {
+                    return;
+                };
+                (source.source_type.clone(), source.path.clone(), source.begin_sync())
             };
 
             slint::spawn_local(async move {
@@ -2046,29 +2157,21 @@ async fn main() -> Result<()> {
                         .load_async
                         .ok_or_else(|| anyhow!("Sync not supported for this source type"))?;
 
-                    let mut transactions = load_async(source_path).await;
+                    let mut transactions = load_async(source_path).await?;
+                    transactions.sort_by(|a, b| a.cmp(b));
+                    Ok(transactions)
+                }).await.unwrap_or_else(|e| Err(e.into()));
 
-                    let _ = transactions.as_mut().map(|transactions| {
-                        transactions.sort_by(|a, b| a.cmp(b) );
-                    });
-                    transactions
-                }).await.unwrap();
-
-                match transactions {
-                    Ok(transactions) => {
-                        let mut app = app_for_future.borrow_mut();
-
-                        if let Some(source) = app.portfolio.wallets.get_mut(wallet_index as usize)
-                            .and_then(|wallet| wallet.sources.get_mut(source_index as usize)) {
-                            source.transactions = transactions;
-
-                            app.refresh_transactions();
-                            app.refresh_ui();
-                            app.save_portfolio(None);
-                        }
+                let mut app = app_for_future.borrow_mut();
+                match app.portfolio.finish_sync(&token, transactions) {
+                    Ok(true) => {
+                        app.refresh_transactions();
+                        app.refresh_ui();
+                        app.save_portfolio(None);
                     }
+                    Ok(false) => {}
                     Err(e) => {
-                        // todo: show error in UI
+                        app.report_error("Sync failed. Previous transactions were kept.");
                         println!("Error syncing transactions: {}", e);
                     }
                 }
@@ -2280,7 +2383,7 @@ async fn main() -> Result<()> {
 
     ui.hide()?;
 
-    app.borrow().save_state()?;
+    app.borrow_mut().save_state()?;
 
     Ok(())
 }
