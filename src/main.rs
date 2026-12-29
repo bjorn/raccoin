@@ -2069,8 +2069,8 @@ async fn main() -> Result<()> {
                         }
                     }
                     Err(e) => {
-                        // todo: show error in UI
                         println!("Error syncing transactions: {}", e);
+                        app_for_future.borrow().report_error(&format!("Error syncing transactions: {:#}", e));
                     }
                 }
             }).unwrap();
