@@ -44,7 +44,7 @@ Raccoin can import CSV files exported from the following sources:
 Raccoin can also synchronize wallets from certain blockchains directly.
 Supported are:
 
-* [Bitcoin](https://bitcoin.org/) wallets (either plain addresses or x/y/zpub addresses, using <https://blockstream.info/>)
+* [Bitcoin](https://bitcoin.org/) wallets (either plain addresses or x/y/zpub addresses or [`combo(...)` output descriptors](bitcoin-descriptors.md), using <https://blockstream.info/>)
 * [Ethereum](https://ethereum.org/) wallets (using <https://etherscan.io/>)
 * [Stellar](https://stellar.org/) accounts (using <https://horizon.stellar.org/>)
 
