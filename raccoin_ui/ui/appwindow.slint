@@ -192,16 +192,29 @@ component AddWalletSourceDialog inherits Rectangle {
 
     callback close-requested();
     callback add-csv-requested(int);
-    callback add-address-requested(int, string, string, string);
+    callback add-address-requested(int, string, string, string) -> string;
+    property <string> address-error;
 
     preferred-height: self.step == 0 ? page-1.preferred-height : page-2.preferred-height;
     min-height: 0px;
 
     function select-kind(kind_id: string, kind_label: string) {
+        root.address-error = "";
         root.step = 1;
         root.kind-id = kind_id;
         root.kind-label = kind_label;
         name-input.focus();
+    }
+
+    function submit-address() {
+        if (root.input != "") {
+            root.address-error = root.add-address-requested(wallet-index, kind-id, root.input, name);
+            if (root.address-error == "") {
+                root.close-requested();
+            } else {
+                address-input.focus();
+            }
+        }
     }
 
     page-1 := GridBox {
@@ -238,25 +251,30 @@ component AddWalletSourceDialog inherits Rectangle {
             text: "Bitcoin HD Wallet(s)";
             clicked => { root.select-kind("BitcoinXpubs", "Bitcoin HD Wallet(s)"); }
         }
+        Button {
+            row: 3; col: 1; colspan: 2;
+            text: "Taproot (rawtr)";
+            clicked => { root.select-kind("BitcoinRawTr", "Taproot (rawtr)"); }
+        }
 
         Text {
-            row: 3; col: 0;
+            row: 4; col: 0;
             text: "Ethereum";
             vertical-alignment: TextVerticalAlignment.center;
         }
         Button {
-            row: 3; col: 1; colspan: 2;
+            row: 4; col: 1; colspan: 2;
             text: "Ethereum Address";
             clicked => { root.select-kind("EthereumAddress", "Ethereum Address"); }
         }
 
         Text {
-            row: 4; col: 0;
+            row: 5; col: 0;
             text: "Stellar";
             vertical-alignment: TextVerticalAlignment.center;
         }
         Button {
-            row: 4; col: 1; colspan: 2;
+            row: 5; col: 1; colspan: 2;
             text: "Stellar Account";
             clicked => { root.select-kind("StellarAccount", "Stellar Address"); }
         }
@@ -277,6 +295,8 @@ component AddWalletSourceDialog inherits Rectangle {
                     "Address(es), separated by spaces";
                 } else if (kind-id == "BitcoinXpubs") {
                     "Extended Public Key(s), separated by spaces";
+                } else if (kind-id == "BitcoinRawTr") {
+                    "rawtr(KEY) descriptors, separated by spaces";
                 } else if (kind-id == "StellarAccount") {
                     "Stellar Account ID";
                 } else if (kind-id == "EthereumAddress") {
@@ -285,19 +305,24 @@ component AddWalletSourceDialog inherits Rectangle {
                     "Address";
                 }
             }
-            accepted => {
-                if (self.text != "") {
-                    root.add-address-requested(wallet-index, kind-id, self.text, name);
-                    root.close-requested();
-                }
-            }
+            edited => { root.address-error = ""; }
+            accepted => { root.submit-address(); }
         }
 
+        if root.address-error != "": Text {
+            text: root.address-error;
+            color: #ff8585;
+            horizontal-alignment: center;
+        }
+        if kind-id == "BitcoinRawTr": Text {
+            text: "Public output keys only. Other spending paths may exist.";
+            horizontal-alignment: center;
+        }
         Text {
             font-size: 1rem;
             color: #666;
             text: {
-                if (kind-id == "BitcoinAddresses" || kind-id == "BitcoinXpubs") {
+                if (kind-id == "BitcoinAddresses" || kind-id == "BitcoinXpubs" || kind-id == "BitcoinRawTr") {
                     "Synced using https://blockstream.info/";
                 } else if (kind-id == "StellarAccount") {
                     "Synced using https://horizon.stellar.org/";
@@ -327,10 +352,7 @@ component AddWalletSourceDialog inherits Rectangle {
             Button {
                 text: "Add Source";
                 enabled: address-input.text != "";
-                clicked => {
-                    root.add-address-requested(wallet-index, kind-id, address-input.text, name);
-                    root.close-requested();
-                }
+                clicked => { root.submit-address(); }
             }
         }
     }
@@ -434,7 +456,7 @@ component MainContent inherits Rectangle {
             close-requested() => { add-source-modal.close(); }
             add-csv-requested(wallet_index) => { Facade.add-source-csv(wallet_index); }
             add-address-requested(wallet_index, kind_id, input, name) => {
-                Facade.add-source-address(wallet_index, kind_id, input, name);
+                Facade.add-source-address(wallet_index, kind_id, input, name)
             }
         }
     }

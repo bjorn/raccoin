@@ -26,6 +26,7 @@ esplora-client = { version = "0.12", default-features = false, features = ["asyn
 foundry-block-explorers = "0.22"
 futures = "0.3.28"
 linkme = "0.3"
+miniscript = "13.2"
 open = "5.0.0"
 pathdiff = "0.2.1"
 raccoin_ui = { version = "0.2", path = "raccoin_ui" }
@@ -41,6 +42,9 @@ stellar-base = { version = "0.7", default-features = false }
 stellar-horizon = { version = "0.8" }
 strum = { version = "0.27", features = ["derive"] }
 tokio = { version = "1.33.0", features = ["macros", "rt-multi-thread"] }
+
+[dev-dependencies]
+tokio = { version = "1.33.0", features = ["io-util", "net", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 slint = { version = "1.17.0", default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-skia"] }

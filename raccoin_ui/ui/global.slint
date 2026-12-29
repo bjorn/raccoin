@@ -51,7 +51,7 @@ export global Facade {
     callback remove-wallet(int);
 
     callback add-source-csv(int);
-    callback add-source-address(int, string, string, string);
+    callback add-source-address(int, string, string, string) -> string;
     callback remove-source(int,int);
 
     callback update-price-history();

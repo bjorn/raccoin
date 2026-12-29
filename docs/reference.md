@@ -44,7 +44,7 @@ Raccoin can import CSV files exported from the following sources:
 Raccoin can also synchronize wallets from certain blockchains directly.
 Supported are:
 
-* [Bitcoin](https://bitcoin.org/) wallets (either plain addresses or x/y/zpub addresses, using <https://blockstream.info/>)
+* [Bitcoin](https://bitcoin.org/) wallets (plain addresses, x/y/zpubs or public `rawtr` descriptors, using <https://blockstream.info/>)
 * [Ethereum](https://ethereum.org/) wallets (using <https://etherscan.io/>)
 * [Stellar](https://stellar.org/) accounts (using <https://horizon.stellar.org/>)
 
@@ -52,6 +52,55 @@ Supported are:
 > file since the UI for adding them still needed to be written. Also, Stellar and Ethereum wallets
 > can no longer be synchronized since the APIs and protocols needed an update. To use these
 > features, please install a [development snapshot](/snapshot/) of Raccoin.
+
+#### Bitcoin synchronization
+
+The Bitcoin HD wallet and `rawtr` sources check each branch until **20
+consecutive unused addresses**. The HD wallet used to stop after 11 unused
+addresses in total. Mempool activity resets the gap, but only confirmed
+transactions are imported. A larger gap can hide later payments or change.
+If a rescan misses a confirmed transaction or changes its net amount, Raccoin
+keeps the old history. This includes transactions with no balance change:
+they are saved for comparison but omitted from reports.
+Check the gap and the chain before relying on a report.
+If you find a chain reorganization or discover previously missed change,
+back up your portfolio and verify the source in a fresh portfolio before
+replacing it.
+
+For all Bitcoin sources, include related addresses or branches in the same
+source so transfers and change are counted together. Overlapping sources can
+count transactions twice. For transactions that also spend inputs outside
+the source, Raccoin now records the net balance change without assigning the
+entire network fee to you. When a payment spends watched funds and has
+mixed inputs or multiple external outputs, Raccoin matches exact transfers.
+It can also match two non-overlapping sources that cover the entire payment
+when the difference equals the network fee. If neither source gains funds
+and their losses total the fee, each loss is recorded as a fee. Unmatched
+amounts become separate buys and sells. Review these transactions before
+using the report.
+
+#### Taproot output keys
+
+Choose **Wallets → Add Source → Taproot (rawtr)** to track a mainnet wallet
+whose export contains [BIP 394](https://bips.dev/394/) `rawtr(KEY)` descriptors.
+Paste one or more descriptors separated by spaces, add the source, then sync it.
+If the export includes a `#checksum`, keep it so Raccoin can check for typos.
+
+`rawtr` takes the **final output key**. Do not change `tr(...)` to `rawtr(...)`:
+that would track a different output. A `rawtr` descriptor alone cannot tell
+you who controls the output or whether other spending paths exist.
+
+* Use an x-only key, a compressed public key or a mainnet xpub. Never paste
+  private keys. Key origins such as `[d34db33f/86h/0h/0h]` are allowed;
+  steps after an xpub must be unhardened. This source accepts single-key
+  descriptors only; `musig(...)` expressions are unsupported.
+* For example, `rawtr(xpub.../<0;1>/*)` scans branches 0 and 1 independently.
+  Replace `xpub...` with the full extended public key from your export.
+  Without `/*`, each branch is checked once.
+
+Raccoin stores these public descriptors in the portfolio file. Syncing sends
+individual script hashes to Blockstream, which can associate the lookups with
+each other and your IP address.
 
 ### JSON Format
 
