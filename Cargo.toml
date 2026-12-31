@@ -35,7 +35,7 @@ rfd = "0.17"
 rust_decimal = { version = "1.33", features = ["serde-str", "serde-with-float"] }
 rust_decimal_macros = "1.33"
 serde = { version = "1.0.193", features = ["derive"] }
-serde_json = "1.0.108"
+serde_json = { version = "1.0.108", features = ["raw_value"] }
 slice-group-by = "0.3.1"
 stellar-base = { version = "0.7", default-features = false }
 stellar-horizon = { version = "0.8" }
@@ -50,6 +50,9 @@ slint = { version = "1.17.0", default-features = false, features = ["compat-1-2"
 
 [target.'cfg(target_family = "windows")'.build-dependencies]
 windows_exe_info = "0.5"
+
+[dev-dependencies]
+i-slint-backend-testing = "1.17.0"
 
 [profile.dev]
 opt-level = 0

@@ -1,0 +1,132 @@
+import { Button, CheckBox, ComboBox, HorizontalBox, LineEdit, ScrollView, VerticalBox } from "std-widgets.slint";
+
+export struct ImportField {
+    label: string,
+    column: int,
+    is-type: bool,
+    is-currency: bool,
+    fixed: string,
+}
+
+export struct ImportType {
+    label: string,
+    operation: int,
+}
+
+export global ImportWizard {
+    in-out property <string> filename;
+    in-out property <[string]> columns;
+    in-out property <[string]> examples;
+    in-out property <[ImportField]> fields;
+    in-out property <[ImportType]> types;
+    in-out property <[string]> operations;
+    in-out property <string> date-format;
+    in-out property <string> utc-offset;
+    in-out property <bool> decimal-comma;
+    in-out property <string> feedback;
+    in-out property <bool> valid;
+    callback open(int);
+    callback cancel();
+    callback map-types(int);
+    callback load-template();
+    callback save-template();
+    callback preview();
+    callback add();
+
+    public function changed() {
+        valid = false;
+        feedback = "";
+    }
+}
+
+export component ImportAssistant inherits VerticalBox {
+    HorizontalBox {
+        Text {
+            text: "Import " + ImportWizard.filename;
+            font-size: 1.3rem;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        Button { text: "Load template"; clicked => { ImportWizard.load-template(); } }
+        Button { text: "Save template"; enabled: ImportWizard.valid; clicked => { ImportWizard.save-template(); } }
+    }
+    ScrollView {
+        VerticalBox {
+            Text { text: "Choose columns by name. Examples are from this file only. Use positive amounts without grouping separators."; wrap: word-wrap; }
+            HorizontalBox {
+                Text { text: "Date/time format"; vertical-alignment: center; }
+                LineEdit {
+                    text <=> ImportWizard.date-format;
+                    edited => { ImportWizard.changed(); }
+                }
+                Text { text: "UTC offset"; vertical-alignment: center; }
+                LineEdit {
+                    text <=> ImportWizard.utc-offset;
+                    preferred-width: 80px;
+                    edited => { ImportWizard.changed(); }
+                }
+                CheckBox {
+                    text: "Decimal comma";
+                    checked <=> ImportWizard.decimal-comma;
+                    toggled => { ImportWizard.changed(); }
+                }
+            }
+            for field in ImportWizard.fields: HorizontalBox {
+                Text { text: field.label; width: 130px; vertical-alignment: center; }
+                ComboBox {
+                    model: ImportWizard.columns;
+                    current-index: field.column;
+                    preferred-width: 230px;
+                    selected(value) => {
+                        field.column = self.current-index;
+                        ImportWizard.changed();
+                        if field.is-type { ImportWizard.map-types(self.current-index); }
+                    }
+                }
+                if field.is-currency && field.column == 0: LineEdit {
+                    text: field.fixed;
+                    placeholder-text: "Fixed unit, e.g. EUR, BTC, sat or msat";
+                    edited(value) => {
+                        field.fixed = value;
+                        ImportWizard.changed();
+                    }
+                }
+                if field.column > 0: Text {
+                    text: ImportWizard.examples[field.column];
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            Text { text: "Map each type to an operation. For trades and swaps, Amount is received and Value is spent."; wrap: word-wrap; }
+            for item in ImportWizard.types: HorizontalBox {
+                Text {
+                    text: item.label == "" ? "All records" : item.label;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                ComboBox {
+                    model: ImportWizard.operations;
+                    current-index: item.operation;
+                    selected(value) => {
+                        item.operation = self.current-index;
+                        ImportWizard.changed();
+                    }
+                }
+            }
+        }
+    }
+    Text {
+        text: ImportWizard.feedback;
+        wrap: word-wrap;
+        color: ImportWizard.valid ? lightgreen : orange;
+        max-height: 110px;
+        overflow: elide;
+    }
+    HorizontalBox {
+        Button { text: "Cancel"; clicked => { ImportWizard.cancel(); } }
+        Rectangle {}
+        Button { text: "Preview"; clicked => { ImportWizard.preview(); } }
+        Button { text: "Add source"; enabled: ImportWizard.valid; clicked => { ImportWizard.add(); } }
+    }
+}

@@ -5,9 +5,10 @@ import { Transactions } from "transactions.slint";
 import { Reports } from "reports.slint";
 import { Badge } from "common.slint";
 import { Facade } from "global.slint";
+import { ImportAssistant, ImportWizard } from "import.slint";
 import { UiCapitalGain, UiNotificationType } from "structs.slint";
 
-export { UiCapitalGain, Facade }
+export { UiCapitalGain, Facade, ImportWizard }
 
 enum Page {
     portfolio,
@@ -219,6 +220,20 @@ component AddWalletSourceDialog inherits Rectangle {
             clicked => {
                 root.add-csv-requested(wallet-index);
                 root.close-requested();
+            }
+        }
+
+        Text {
+            row: 1; col: 0;
+            text: "Custom format";
+            vertical-alignment: center;
+        }
+        Button {
+            row: 1; col: 1; colspan: 2;
+            text: "CSV/JSON assistant";
+            clicked => {
+                root.close-requested();
+                ImportWizard.open(wallet-index);
             }
         }
 
@@ -483,8 +498,9 @@ export component AppWindow inherits Window {
     preferred-height: 640px;
 
     MainContent {
-        visible: Facade.portfolio.file-name != "";
+        visible: Facade.portfolio.file-name != "" && ImportWizard.filename == "";
     }
+    if (ImportWizard.filename != ""): ImportAssistant {}
     if (Facade.portfolio.file-name == ""): WelcomePage {}
 
     HorizontalBox {

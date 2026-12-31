@@ -20,6 +20,7 @@ mod etherscan;
 mod fifo;
 mod ftx;
 mod horizon;
+mod import;
 mod kraken;
 mod liquid;
 mod mycelium;
@@ -162,6 +163,8 @@ fn detect_source_from_file(path: &Path) -> Option<&'static TransactionSource> {
 struct WalletSource {
     source_type: String,
     path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mapping: Option<import::Mapping>,
     #[serde(skip_serializing_if = "String::is_empty", default)]
     name: String,
     /// Whether this source is enabled.
@@ -614,19 +617,17 @@ fn load_transactions(portfolio: &mut Portfolio) -> Result<Vec<Transaction>> {
                 continue
             }
 
-            let source_definition = match transaction_source_by_id(&source.source_type) {
-                Some(definition) => definition,
-                None => {
-                    source.transaction_count = 0;
-                    println!("Unknown source type {}", source.source_type);
-                    continue;
+            let source_txs = if let Some(mapping) = &source.mapping {
+                import::Table::read(&source.full_path).and_then(|table| table.convert(mapping))
+            } else if let Some(definition) = transaction_source_by_id(&source.source_type) {
+                match definition.load_sync {
+                    Some(load) => load(&source.full_path),
+                    None => Ok(source.transactions.clone()),
                 }
-            };
-
-            let source_txs = if let Some(load_sync) = source_definition.load_sync {
-                load_sync(&source.full_path)
             } else {
-                anyhow::Ok(source.transactions.clone())
+                source.transaction_count = 0;
+                println!("Unknown source type {}", source.source_type);
+                continue;
             };
 
             match source_txs {
@@ -1299,6 +1300,7 @@ fn initialize_ui(app: &mut App) -> Result<AppWindow, slint::PlatformError> {
         .iter()
         .map(|source| SharedString::from(source.label))
         .collect();
+    source_types.push(import::SOURCE_TYPE.into());
     source_types.sort();
     facade.set_source_types(Rc::new(VecModel::from(source_types)).into());
 
@@ -1696,6 +1698,7 @@ async fn main() -> Result<()> {
 
     let app = Rc::new(RefCell::new(app));
     let facade = ui.global::<Facade>();
+    import::ui::initialize(&ui, app.clone());
 
     facade.on_ui_index_for_transaction({
         let app = app.clone();
@@ -1888,6 +1891,7 @@ async fn main() -> Result<()> {
                         let source_directory = file_name.parent().unwrap().to_owned();
                         wallet.sources.push(WalletSource {
                             source_type: source_type.id.to_owned(),
+                            mapping: None,
                             path: file_name.to_str().unwrap_or_default().to_owned(),
                             name: String::default(),
                             enabled: true,
@@ -1931,6 +1935,7 @@ async fn main() -> Result<()> {
             if let Some(wallet) = app.portfolio.wallets.get_mut(wallet_index as usize) {
                 wallet.sources.push(WalletSource {
                     source_type,
+                    mapping: None,
                     path: source_path.to_owned(),
                     name: source_name.to_owned(),
                     enabled: true,
