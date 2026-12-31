@@ -32,8 +32,41 @@ subset of the relavant transactions.
 ## Add a Source
 
 A wallet is just a name for a group of transaction sources. To add transactions
-to your wallet, now add a source. Currently, the UI only allows adding CSV files
-in [various formats](/reference). The format of the CSV file will be auto-detected.
+to your wallet, choose **Add Source**. Use **CSV file** for one of the
+[built-in formats](/reference); the format will be detected automatically.
+
+### Import a custom CSV or JSON file
+
+Choose **CSV/JSON assistant** for a CSV with unique headers (comma, semicolon,
+tab or pipe separated) or a JSON array of flat objects. For example:
+
+```csv
+date;time;action;quantity;unit;fee
+2026-01-02;14:05:06;payment;0,001;BTC;1250
+```
+
+1. Select `date` for Date and `time` for Time. For a combined timestamp,
+   map only Date. The [format](https://docs.rs/chrono/latest/chrono/format/strftime/index.html)
+   applies to the two fields joined by a space. Set the fixed UTC offset of
+   the export, e.g. `+01:00` for one hour ahead of UTC. Use `%+` for RFC 3339
+   timestamps; their own offsets take precedence.
+2. Map Type to `action` and choose **Send** for `payment`. Without a Type
+   column, select a single operation for all records.
+3. Map Amount to `quantity`, Currency to `unit` and Fee to `fee`. Leave Fee
+   Currency unmapped and type `msat` as its fixed unit. `sat` and `msat`
+   require integers and are converted to BTC. Choose **Decimal comma** for
+   this export. Use positive amounts without thousands separators; numeric
+   JSON literals always use a decimal point.
+4. **Preview** validates the whole file before **Add source** is enabled.
+   For trades and swaps, Amount is received and Value is spent. For other
+   operations Value is an optional valuation.
+
+**Save template** defaults to the `imports` folder in your Raccoin user
+configuration directory. **Load template** applies it by column name to a
+different export, even in another portfolio. Templates contain column names,
+fixed currencies, formats and type labels, not file paths or transaction
+rows. Review the labels before sharing. A copy of the mapping is kept in
+the portfolio, so editing a template does not change existing sources.
 
 > If your specific CSV file format is not supported, please [open an
 > issue](https://github.com/bjorn/raccoin/issues) describing the contents of

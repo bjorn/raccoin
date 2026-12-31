@@ -5596,6 +5596,7 @@ dependencies = [
  "esplora-client",
  "foundry-block-explorers",
  "futures",
+ "i-slint-backend-testing",
  "linkme",
  "open",
  "pathdiff",
