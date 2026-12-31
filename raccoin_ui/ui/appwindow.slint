@@ -274,7 +274,7 @@ component AddWalletSourceDialog inherits Rectangle {
             preferred-width: 300px;
             placeholder-text: {
                 if (kind-id == "BitcoinAddresses") {
-                    "Address(es), separated by spaces";
+                    "Addresses or multi(...) with public keys, space-separated";
                 } else if (kind-id == "BitcoinXpubs") {
                     "Extended Public Key(s), separated by spaces";
                 } else if (kind-id == "StellarAccount") {

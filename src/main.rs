@@ -1922,6 +1922,15 @@ async fn main() -> Result<()> {
                 return;
             }
 
+            // A virtual source is persisted before its first sync. Reject invalid
+            // input here so that a pasted private key is never saved as a descriptor.
+            if source_type == "BitcoinAddresses" {
+                if let Err(err) = esplora::bitcoin_scripts(source_path) {
+                    app.report_error(&err.to_string());
+                    return;
+                }
+            }
+
             let source_definition = transaction_source_by_id(&source_type);
             if source_definition.is_none() {
                 app.report_error("Unknown source type.");

@@ -32,13 +32,30 @@ subset of the relavant transactions.
 ## Add a Source
 
 A wallet is just a name for a group of transaction sources. To add transactions
-to your wallet, now add a source. Currently, the UI only allows adding CSV files
-in [various formats](/reference). The format of the CSV file will be auto-detected.
+to your wallet, add a source. For a CSV file, Raccoin automatically detects the
+[file format](/reference).
 
 > If your specific CSV file format is not supported, please [open an
 > issue](https://github.com/bjorn/raccoin/issues) describing the contents of
 > that file and its origins! It is usually very easy to add support for
 > additional formats.
+
+### Track bare Bitcoin multisig outputs
+
+Choose **Bitcoin Address(es)** and paste a public `multi(...)` descriptor.
+For example, in `multi(2,KEY1,KEY2,KEY3)`, replace the placeholders with
+the three hexadecimal public keys in their original order. The threshold is
+two. Changing the order changes which outputs Raccoin finds.
+
+You can include an optional descriptor checksum. Separate multiple descriptors
+and mainnet addresses with spaces. Keep each descriptor on one line without
+internal spaces. This input supports up to three fixed public keys per bare
+multisig script. Extended keys, derivation paths and wrapped descriptors such
+as `wsh(multi(...))` are outside this format.
+
+Raccoin saves the source in the portfolio and queries Blockstream's Esplora
+service by script hash during sync. Only use public data. Never paste a seed
+phrase or a private key.
 
 ## See Balances and Transactions
 
